@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zombi Slaughter 3D</title>
+  <style>
+    :root {
+      --bg-top: #0a0c10;
+      --bg-bottom: #040406;
+      --ui: #e6e6e6;
+      --accent: #ff4d4d;
+      --muted: #979797;
+      --panel: rgba(5, 5, 7, 0.65);
+      --font: "Impact", "Trebuchet MS", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at 50% 30%, #141622 0, #08080d 45%, #040406 100%);
+      color: var(--ui);
+      font-family: var(--font);
+      overflow: hidden;
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+    .hud {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      padding: 12px 16px;
+      gap: 12px;
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      box-shadow: 0 0 18px rgba(0, 0, 0, 0.4);
+      padding: 10px 14px;
+      border-radius: 10px;
+      min-width: 220px;
+      backdrop-filter: blur(4px);
+    }
+    .title {
+      letter-spacing: 2px;
+      color: var(--accent);
+      font-size: 20px;
+      margin: 0 0 6px;
+      text-shadow: 0 0 14px rgba(255, 77, 77, 0.3);
+    }
+    .info {
+      margin: 0;
+      line-height: 1.4;
+      color: #c8c8c8;
+      font-size: 14px;
+    }
+    .stat {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      font-size: 16px;
+    }
+    .bar {
+      position: relative;
+      flex: 1;
+      height: 8px;
+      background: #222;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .bar span {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, #ff2d2d, #ff8c37);
+      box-shadow: 0 0 12px rgba(255, 77, 77, 0.4);
+    }
+    .game-over {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(5, 0, 0, 0.6);
+      color: #fff;
+      font-size: 42px;
+      text-transform: uppercase;
+      letter-spacing: 3px;
+      text-shadow: 0 0 20px rgba(0, 0, 0, 0.9);
+      pointer-events: none;
+    }
+    .game-over.visible {
+      display: flex;
+      animation: pulse 1.4s ease-in-out infinite alternate;
+    }
+    .crosshair {
+      position: fixed;
+      left: 50%;
+      top: 50%;
+      width: 16px;
+      height: 16px;
+      margin-left: -8px;
+      margin-top: -8px;
+      pointer-events: none;
+    }
+    .crosshair::before,
+    .crosshair::after {
+      content: "";
+      position: absolute;
+      background: rgba(255, 255, 255, 0.5);
+    }
+    .crosshair::before {
+      left: 7px; top: 0; width: 2px; height: 16px;
+    }
+    .crosshair::after {
+      left: 0; top: 7px; width: 16px; height: 2px;
+    }
+    @keyframes pulse {
+      from { transform: scale(1); opacity: 0.9; }
+      to { transform: scale(1.02); opacity: 1; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div class="hud">
+    <div class="panel">
+      <p class="title">Зомби-бойня 3D</p>
+      <p class="info">WASD — движение, мышь — цель, ЛКМ — стрелять, Space — рывок.</p>
+      <p class="info" id="tips">Смотри в перспективу, крути камерой мышкой и заливай арену кровью.</p>
+      <div class="stat" style="margin-top:8px;">
+        <span>HP</span>
+        <div class="bar"><span id="hp-bar"></span></div>
+        <span id="hp-text"></span>
+      </div>
+      <p class="info" id="score">Очки: 0</p>
+      <p class="info" id="wave">Волна: 1</p>
+    </div>
+    <div class="panel" style="max-width: 260px;">
+      <p class="title">Мясо в 3D</p>
+      <p class="info">Камера висит над плечом, всё движется в глубину. Зомби летят волнами прямо к тебе.</p>
+      <p class="info">Каждое попадание — всплеск крови и клочков плоти, которые падают на пол.</p>
+    </div>
+  </div>
+  <div class="game-over" id="game-over">Ты стал мясом</div>
+  <div class="crosshair"></div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    let w = canvas.width = window.innerWidth;
+    let h = canvas.height = window.innerHeight;
+
+    const ui = {
+      hpBar: document.getElementById('hp-bar'),
+      hpText: document.getElementById('hp-text'),
+      score: document.getElementById('score'),
+      wave: document.getElementById('wave'),
+      over: document.getElementById('game-over'),
+      tips: document.getElementById('tips'),
+    };
+
+    const camera = {
+      pos: { x: 0, y: 90, z: -140 },
+      yaw: 0,
+      pitch: 0.55,
+      fov: Math.PI / 2.6,
+      focal: 400,
+    };
+
+    const state = {
+      player: { x: 0, y: 16, z: 0, r: 15, hp: 100, maxHp: 100, dash: 0, angle: 0 },
+      bullets: [],
+      zombies: [],
+      gore: [],
+      splats: [],
+      keys: {},
+      mouse: { x: w / 2, y: h / 2, down: false },
+      lastShot: 0,
+      lastSpawn: 0,
+      spawnDelay: 1200,
+      score: 0,
+      wave: 1,
+      shake: 0,
+      gameOver: false,
+    };
+
+    const rand = (a, b) => Math.random() * (b - a) + a;
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+    function resize() {
+      w = canvas.width = window.innerWidth;
+      h = canvas.height = window.innerHeight;
+      camera.focal = 0.5 * h / Math.tan(camera.fov / 2);
+    }
+    window.addEventListener('resize', resize);
+
+    // Controls
+    window.addEventListener('keydown', (e) => {
+      state.keys[e.key.toLowerCase()] = true;
+      if (e.code === 'Space') e.preventDefault();
+    });
+    window.addEventListener('keyup', (e) => state.keys[e.key.toLowerCase()] = false);
+    canvas.addEventListener('mousemove', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      state.mouse.x = e.clientX - rect.left;
+      state.mouse.y = e.clientY - rect.top;
+    });
+    canvas.addEventListener('mousedown', () => state.mouse.down = true);
+    window.addEventListener('mouseup', () => state.mouse.down = false);
+
+    function toCameraSpace(p) {
+      const dx = p.x - camera.pos.x;
+      const dy = p.y - camera.pos.y;
+      const dz = p.z - camera.pos.z;
+      const cy = Math.cos(-camera.yaw);
+      const sy = Math.sin(-camera.yaw);
+      const cp = Math.cos(-camera.pitch);
+      const sp = Math.sin(-camera.pitch);
+
+      // yaw rotation (around Y)
+      const x1 = cy * dx - sy * dz;
+      const z1 = sy * dx + cy * dz;
+
+      // pitch rotation (around X)
+      const y2 = cp * dy - sp * z1;
+      const z2 = sp * dy + cp * z1;
+      return { x: x1, y: y2, z: z2 };
+    }
+
+    function project(p) {
+      const c = toCameraSpace(p);
+      if (c.z <= 4) return null;
+      const scale = camera.focal / c.z;
+      return {
+        x: c.x * scale + w / 2,
+        y: c.y * scale + h / 2,
+        scale,
+        depth: c.z,
+      };
+    }
+
+    function screenRay(x, y) {
+      const nx = (x / w) * 2 - 1;
+      const ny = (y / h) * 2 - 1;
+      const aspect = w / h;
+      const tanHalfFov = Math.tan(camera.fov / 2);
+      let rx = nx * tanHalfFov * aspect;
+      let ry = -ny * tanHalfFov;
+      let rz = 1;
+
+      // pitch
+      const cp = Math.cos(camera.pitch), sp = Math.sin(camera.pitch);
+      const ry2 = cp * ry - sp * rz;
+      const rz2 = sp * ry + cp * rz;
+
+      // yaw
+      const cy = Math.cos(camera.yaw), sy = Math.sin(camera.yaw);
+      const rx3 = cy * rx + sy * rz2;
+      const rz3 = -sy * rx + cy * rz2;
+      const len = Math.hypot(rx3, ry2, rz3) || 1;
+      return { x: rx3 / len, y: ry2 / len, z: rz3 / len };
+    }
+
+    function aimAtMouse() {
+      const dir = screenRay(state.mouse.x, state.mouse.y);
+      if (dir.y >= -0.01) return;
+      const t = -camera.pos.y / dir.y;
+      const target = {
+        x: camera.pos.x + dir.x * t,
+        y: 0,
+        z: camera.pos.z + dir.z * t,
+      };
+      const { player } = state;
+      player.angle = Math.atan2(target.z - player.z, target.x - player.x);
+    }
+
+    function shoot() {
+      const now = performance.now();
+      if (now - state.lastShot < 120 || state.gameOver) return;
+      state.lastShot = now;
+      aimAtMouse();
+      const { player } = state;
+      const dirX = Math.cos(player.angle);
+      const dirZ = Math.sin(player.angle);
+      const speed = 1100;
+      state.bullets.push({
+        x: player.x + dirX * player.r * 0.9,
+        y: player.y + 4,
+        z: player.z + dirZ * player.r * 0.9,
+        vx: dirX * speed,
+        vy: 0,
+        vz: dirZ * speed,
+        life: 0.9,
+        dmg: 34,
+        size: 4,
+      });
+      state.shake = Math.min(state.shake + 2.5, 14);
+    }
+
+    function spawnZombie() {
+      const ang = rand(0, Math.PI * 2);
+      const dist = rand(500, 900) + state.wave * 4;
+      const px = state.player.x + Math.cos(ang) * dist;
+      const pz = state.player.z + Math.sin(ang) * dist;
+      const speed = rand(55, 90) + state.wave * 3;
+      state.zombies.push({
+        x: px, y: 0, z: pz,
+        r: rand(16, 22),
+        hp: 70 + state.wave * 10,
+        speed,
+        angle: 0,
+      });
+    }
+
+    function addBlood(x, z, amount = 14) {
+      for (let i = 0; i < amount; i++) {
+        const ang = rand(0, Math.PI * 2);
+        const spd = rand(70, 240);
+        state.gore.push({
+          x, y: rand(4, 24), z,
+          vx: Math.cos(ang) * spd,
+          vy: rand(120, 260),
+          vz: Math.sin(ang) * spd,
+          life: rand(0.6, 1.6),
+          size: rand(2, 6),
+          gravity: rand(280, 420),
+        });
+      }
+      state.splats.push({
+        x, z,
+        radius: rand(18, 30),
+        alpha: rand(0.38, 0.64),
+      });
+    }
+
+    function update(dt) {
+      if (state.gameOver) return;
+      const { player, keys } = state;
+      aimAtMouse();
+
+      const speed = keys.shift ? 360 : 270;
+      let mx = 0, mz = 0;
+      if (keys.w || keys.arrowup) mz += 1;
+      if (keys.s || keys.arrowdown) mz -= 1;
+      if (keys.a || keys.arrowleft) mx -= 1;
+      if (keys.d || keys.arrowright) mx += 1;
+
+      // movement relative to facing
+      const forwardX = Math.cos(player.angle);
+      const forwardZ = Math.sin(player.angle);
+      const rightX = Math.cos(player.angle + Math.PI / 2);
+      const rightZ = Math.sin(player.angle + Math.PI / 2);
+      let vx = (forwardX * mz + rightX * mx);
+      let vz = (forwardZ * mz + rightZ * mx);
+      const len = Math.hypot(vx, vz) || 1;
+      vx = vx / len * speed * dt;
+      vz = vz / len * speed * dt;
+
+      // Dash burst
+      if (keys[' '] && state.player.dash <= 0) {
+        state.player.dash = 0.26;
+        state.shake = Math.min(state.shake + 6, 14);
+      }
+      if (state.player.dash > 0) {
+        state.player.dash -= dt;
+        vx *= 2.6;
+        vz *= 2.6;
+      }
+
+      player.x += vx;
+      player.z += vz;
+
+      if (state.mouse.down) shoot();
+
+      // Bullets
+      for (let i = state.bullets.length - 1; i >= 0; i--) {
+        const b = state.bullets[i];
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        b.z += b.vz * dt;
+        b.life -= dt;
+        if (b.life <= 0) state.bullets.splice(i, 1);
+      }
+
+      // Spawn logic
+      state.lastSpawn += dt * 1000;
+      const targetDelay = Math.max(400, state.spawnDelay - state.wave * 35);
+      if (state.lastSpawn >= targetDelay) {
+        spawnZombie();
+        state.lastSpawn = 0;
+      }
+
+      // Zombies
+      for (let i = state.zombies.length - 1; i >= 0; i--) {
+        const z = state.zombies[i];
+        z.angle = Math.atan2(player.z - z.z, player.x - z.x);
+        z.x += Math.cos(z.angle) * z.speed * dt;
+        z.z += Math.sin(z.angle) * z.speed * dt;
+
+        // Bullet collision
+        for (let j = state.bullets.length - 1; j >= 0; j--) {
+          const b = state.bullets[j];
+          const dist = Math.hypot(b.x - z.x, b.z - z.z);
+          if (dist < z.r + b.size) {
+            z.hp -= b.dmg;
+            state.bullets.splice(j, 1);
+            state.shake = Math.min(state.shake + 1.4, 12);
+            if (z.hp <= 0) break;
+          }
+        }
+
+        // Player collision
+        const distP = Math.hypot(player.x - z.x, player.z - z.z);
+        if (distP < z.r + player.r - 2) {
+          player.hp -= 16 * dt;
+          state.shake = Math.min(state.shake + 8 * dt, 14);
+          addBlood(player.x, player.z, 2);
+        }
+
+        if (z.hp <= 0) {
+          addBlood(z.x, z.z, 18);
+          state.score += 10;
+          if (state.score % 100 === 0) {
+            state.wave += 1;
+            state.spawnDelay = Math.max(500, state.spawnDelay - 60);
+          }
+          state.zombies.splice(i, 1);
+        }
+      }
+
+      if (player.hp <= 0 && !state.gameOver) {
+        state.gameOver = true;
+        ui.over.classList.add('visible');
+        ui.tips.textContent = 'Перезагрузи страницу, чтобы начать снова.';
+      }
+
+      // Gore particles (flying bits)
+      for (let i = state.gore.length - 1; i >= 0; i--) {
+        const g = state.gore[i];
+        g.vy -= g.gravity * dt;
+        g.x += g.vx * dt;
+        g.y += g.vy * dt;
+        g.z += g.vz * dt;
+        g.life -= dt;
+        if (g.y < 0) g.y = 0;
+        if (g.life <= 0) state.gore.splice(i, 1);
+      }
+      // Blood splats fade slowly
+      for (let i = state.splats.length - 1; i >= 0; i--) {
+        const s = state.splats[i];
+        s.alpha -= dt * 0.02;
+        if (s.alpha <= 0.02) state.splats.splice(i, 1);
+      }
+
+      // Camera follows player from behind
+      const camDist = 180;
+      camera.yaw = player.angle;
+      camera.pos.x = player.x - Math.cos(camera.yaw) * camDist;
+      camera.pos.z = player.z - Math.sin(camera.yaw) * camDist;
+      camera.pos.y = 110 + Math.sin(performance.now() * 0.003) * 2;
+
+      // Screen shake: small random offset
+      if (state.shake > 0) {
+        const shakeAmt = state.shake;
+        camera.pos.x += rand(-shakeAmt, shakeAmt) * 0.5;
+        camera.pos.y += rand(-shakeAmt, shakeAmt) * 0.3;
+        camera.pos.z += rand(-shakeAmt, shakeAmt) * 0.5;
+        state.shake = Math.max(0, state.shake - 0.3);
+      }
+    }
+
+    function drawGround() {
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, '#0a0c13');
+      grad.addColorStop(1, '#050507');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      const gridSpan = 8;
+      const gridSize = 120;
+      ctx.lineWidth = 1.1;
+      ctx.strokeStyle = 'rgba(100,110,130,0.35)';
+
+      for (let i = -gridSpan; i <= gridSpan; i++) {
+        const gx = state.player.x + i * gridSize;
+        const p1 = project({ x: gx, y: 0, z: state.player.z + 120 });
+        const p2 = project({ x: gx, y: 0, z: state.player.z + 1200 });
+        if (p1 && p2) {
+          ctx.beginPath();
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+          ctx.stroke();
+        }
+      }
+      for (let i = 0; i <= gridSpan * 2; i++) {
+        const gz = state.player.z + i * gridSize + 80;
+        const p1 = project({ x: state.player.x - gridSpan * gridSize, y: 0, z: gz });
+        const p2 = project({ x: state.player.x + gridSpan * gridSize, y: 0, z: gz });
+        if (p1 && p2) {
+          ctx.beginPath();
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+          ctx.stroke();
+        }
+      }
+    }
+
+    function draw() {
+      drawGround();
+      const renderQueue = [];
+
+      const pushCircle = (point, radius, color) => {
+        const pr = project(point);
+        if (!pr) return;
+        const size = radius * pr.scale;
+        renderQueue.push({
+          depth: pr.depth,
+          draw: () => {
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(pr.x, pr.y, size, 0, Math.PI * 2);
+            ctx.fill();
+          },
+        });
+      };
+
+      // Blood splats on floor
+      for (const s of state.splats) {
+        const pr = project({ x: s.x, y: 0.2, z: s.z });
+        if (!pr) continue;
+        renderQueue.push({
+          depth: pr.depth,
+          draw: () => {
+            ctx.fillStyle = `rgba(120,0,10,${s.alpha.toFixed(3)})`;
+            ctx.beginPath();
+            ctx.ellipse(pr.x, pr.y, s.radius * pr.scale * 1.6, s.radius * pr.scale, 0.4, 0, Math.PI * 2);
+            ctx.fill();
+          },
+        });
+      }
+
+      // Gore bits
+      for (const g of state.gore) {
+        pushCircle({ x: g.x, y: g.y, z: g.z }, g.size, '#8b0000');
+      }
+
+      // Zombies
+      for (const z of state.zombies) {
+        const pr = project({ x: z.x, y: 18, z: z.z });
+        if (!pr) continue;
+        const body = z.r * pr.scale;
+        renderQueue.push({
+          depth: pr.depth,
+          draw: () => {
+            ctx.save();
+            ctx.translate(pr.x, pr.y);
+            ctx.rotate(z.angle);
+            ctx.fillStyle = '#6fbf73';
+            ctx.beginPath();
+            ctx.ellipse(0, 0, body * 0.9, body * 1.2, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#30552f';
+            ctx.fillRect(-body * 0.6, -body * 0.15, body * 1.2, body * 0.3);
+            ctx.restore();
+          },
+        });
+      }
+
+      // Player
+      {
+        const { player } = state;
+        const pr = project({ x: player.x, y: player.y, z: player.z });
+        if (pr) {
+          const size = player.r * pr.scale;
+          renderQueue.push({
+            depth: pr.depth + 0.1,
+            draw: () => {
+              ctx.save();
+              ctx.translate(pr.x, pr.y);
+              ctx.rotate(player.angle);
+              ctx.fillStyle = '#2de2ff';
+              ctx.beginPath();
+              ctx.ellipse(0, 0, size * 0.95, size * 1.05, 0, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.fillStyle = '#0ff';
+              ctx.fillRect(size * 0.35, -size * 0.25, size * 0.9, size * 0.5);
+              ctx.restore();
+            },
+          });
+        }
+      }
+
+      // Bullets
+      for (const b of state.bullets) {
+        pushCircle({ x: b.x, y: b.y, z: b.z }, b.size, '#ffef9f');
+      }
+
+      // Sort back to front
+      renderQueue.sort((a, b) => b.depth - a.depth);
+      for (const item of renderQueue) item.draw();
+
+      // UI update
+      const { player } = state;
+      ui.hpBar.style.width = `${clamp(player.hp / player.maxHp, 0, 1) * 100}%`;
+      ui.hpText.textContent = `${player.hp.toFixed(0)}`;
+      ui.score.textContent = `Очки: ${state.score}`;
+      ui.wave.textContent = `Волна: ${state.wave}`;
+    }
+
+    let last = performance.now();
+    function loop(now) {
+      const dt = Math.min((now - last) / 1000, 0.033);
+      last = now;
+      update(dt);
+      draw();
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
